@@ -2,3 +2,4 @@ tmate.sock
 tmate.err
 *.part
 .local/
+.ssh_password
