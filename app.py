@@ -6,15 +6,18 @@ The panel runs `python /home/container/app.py` and expects the process to stay
 alive; if it exits, the panel marks the server crashed and restart-loops it.
 
 This file does three things:
-  1. binds the allocated port (if the egg gives you one) with a 200 endpoint,
-  2. starts the tunnel from Create/remote-shell.sh, so the panel console shows
-     either an `ssh ...` command or an sshx URL,
-  3. hands the panel console an interactive bash, so the console is usable
-     without waiting for the tunnel.
+  1. runs an SSH server on the allocated port (default), so you get real ssh -
+     no relay and no third party - or a tunnel if the host gives no public port,
+  2. keeps a 200 endpoint on that port in tunnel mode so the platform sees a
+     healthy service,
+  3. hands the panel console an interactive bash.
 
 Startup variables understood here:
-  MODE=tmate|sshx   forwarded to remote-shell.sh
-  PANEL_SHELL=1|0   hand the console a bash (default 1)
+  MODE=sshd|tmate|sshx   sshd (default) = direct ssh on the allocated port,
+                         tmate/sshx = outbound tunnel via Create/remote-shell.sh
+  SSH_USER, SSH_PASSWORD  forwarded to sshd.py (password is random + printed
+                         in the console if unset)
+  PANEL_SHELL=1|0        hand the console a bash (default 1)
 """
 import os
 import subprocess
@@ -77,9 +80,32 @@ def start_tunnel():
         return None
 
 
+def start_sshd():
+    """Direct SSH server on the allocated port - no relay, no third party."""
+    script = os.path.join(ROOT, "sshd.py")
+    if not os.path.exists(script):
+        log(f"{script} not found, cannot start sshd")
+        return None
+    log("starting sshd on the allocated port")
+    try:
+        return subprocess.Popen(
+            [sys.executable, script], env=dict(os.environ),
+            stdout=sys.stdout, stderr=sys.stderr
+        )
+    except OSError as exc:
+        log(f"sshd failed to start: {exc}")
+        return None
+
+
 def main():
-    threading.Thread(target=serve_health, daemon=True).start()
-    tunnel = start_tunnel()
+    mode = (os.environ.get("MODE") or "sshd").lower()
+    if mode == "sshd":
+        # sshd.py binds the allocated port itself, so no health endpoint here.
+        child = start_sshd()
+    else:
+        threading.Thread(target=serve_health, daemon=True).start()
+        child = start_tunnel()
+    tunnel = child
 
     if os.environ.get("PANEL_SHELL", "1") != "1":
         if tunnel:
