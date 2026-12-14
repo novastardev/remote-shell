@@ -11,7 +11,7 @@
 set -euo pipefail
 
 MODE="${MODE:-tmate}"
-PORT="${PORT:-}"                       # set by Render/Railway/Koyeb/Fly
+PORT="${PORT:-${SERVER_PORT:-}}"        # set by Render/Railway/Koyeb/Fly/Pterodactyl
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 TMATE_SESSION="${TMATE_SESSION:-shell}"
 SERVE_HTTP="${SERVE_HTTP:-auto}"       # auto | 1 | 0
@@ -59,18 +59,50 @@ fetch() { # fetch <url> <dest>
   mv "$dest.part" "$dest"
 }
 
+extract_xz() { # extract_xz <archive> <destdir>
+  local arc="$1" dest="$2"
+  if command -v xz >/dev/null 2>&1 && tar -xJf "$arc" -C "$dest"; then
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    log "xz unavailable, extracting with python3 (built-in lzma)"
+    python3 - "$arc" "$dest" <<'PY'
+import sys, tarfile
+kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+with tarfile.open(sys.argv[1], "r:xz") as t:
+    t.extractall(sys.argv[2], **kw)
+PY
+    return $?
+  fi
+  fail "cannot unpack $(basename "$arc"): neither xz nor python3 is available"
+}
+
+runs() { # runs <path> - true if the binary actually executes (catches noexec mounts)
+  local out
+  out="$("$1" -V 2>&1)" || true
+  [[ "$out" == *tmate* ]]
+}
+
 install_tmate() {
   local bin="$BIN_DIR/tmate"
-  [[ -x "$bin" ]] && { echo "$bin"; return; }
-  local a ver=2.4.0 tmp
+  if [[ -x "$bin" ]] && runs "$bin"; then echo "$bin"; return; fi
+  local a ver=2.4.0 tmp src
   a="$(arch)"
   tmp="$(mktemp -d)"
-  fetch "https://github.com/tmate-io/tmate/releases/download/${ver}/tmate-${ver}-static-linux-${a}.tar.xz" "$tmp/t.tar.xz"
-  tar -xJf "$tmp/t.tar.xz" -C "$tmp"
-  mkdir -p "$BIN_DIR"
-  install -m 0755 "$(find "$tmp" -type f -name tmate -print -quit)" "$bin"
+  fetch "https://github.com/tmate-io/tmate/releases/download/${ver}/tmate-${ver}-static-linux-${a}.tar.xz" "$tmp/t.tar.xz" \
+    || { rm -rf "$tmp"; return 1; }
+  extract_xz "$tmp/t.tar.xz" "$tmp" || { rm -rf "$tmp"; return 1; }
+  src="$(find "$tmp" -type f -name tmate -print -quit)"
+  [[ -n "$src" ]] || { rm -rf "$tmp"; fail "tmate binary missing from archive"; }
+  # Some panels mount the server dir noexec; fall back to /tmp before giving up.
+  local target
+  for target in "$BIN_DIR/tmate" "${TMPDIR:-/tmp}/remote-shell-bin/tmate"; do
+    mkdir -p "$(dirname "$target")"
+    install -m 0755 "$src" "$target" 2>/dev/null || continue
+    if runs "$target"; then echo "$target"; rm -rf "$tmp"; return 0; fi
+  done
   rm -rf "$tmp"
-  echo "$bin"
+  fail "tmate downloaded but will not execute (noexec mount?) - try MODE=sshx"
 }
 
 # sshx publishes no GitHub release assets, so the only supported install is its
