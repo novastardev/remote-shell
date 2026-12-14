@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: remote-shell
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    envVars:
+      - key: MODE
+        value: tmate
+      - key: SELF_PING
+        value: "1"

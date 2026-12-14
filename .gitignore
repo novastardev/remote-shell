@@ -1,0 +1,4 @@
+tmate.sock
+tmate.err
+*.part
+.local/
